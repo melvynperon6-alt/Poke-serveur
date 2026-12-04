@@ -1174,7 +1174,7 @@
       try {
         const [remoteEvents, remoteInbox, remoteCards] = await Promise.all([
           sbLoadWorldEvents().catch(() => null),
-          sbLoadInboxMessages().catch(() => null),
+          Promise.resolve(null),
           sbLoadCustomCards().catch(() => null)
         ]);
 
@@ -2461,6 +2461,7 @@
         updateStudioCardPreview();
       } else if (tab === 'inbox') {
         renderCreatorInbox();
+        if (worldServerConfig.apiUrl && worldServerConfig.adminToken && isBossUnlocked()) refreshDisplayRequests().catch(e => console.warn(e));
       }
     }
 
@@ -5448,6 +5449,27 @@
     }
 
 
+    async function submitDisplayRequest(entry) {
+      if (!worldServerConfig.apiUrl) return; // Mode local conservé tant que l’URL du serveur n’est pas configurée.
+      const response = await fetch(worldApiUrl('/api/requests'), {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...entry, guestId: getWorldPlayerId() })
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.error || 'Envoi de la demande impossible');
+      showToast('🌍 Demande reçue par le serveur mondial (en attente d’approbation).');
+    }
+    async function refreshDisplayRequests() {
+      if (!worldServerConfig.apiUrl || !worldServerConfig.adminToken) return;
+      const response = await fetch(worldApiUrl('/api/admin/requests'), {
+        headers: { 'Authorization': 'Bearer ' + worldServerConfig.adminToken }
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.error || 'Chargement des demandes impossible');
+      creatorInboxMessages = data.requests || [];
+      renderCreatorInbox(); renderWorldBossPanel();
+    }
+
     function sendCreationToInbox() {
       ensureAudio();
       const cards = readStudioCardsEditor();
@@ -5461,7 +5483,7 @@
       const note = (document.getElementById('studio-card-note').value || '').trim();
       const entry = { id:'msg_'+Date.now()+'_'+Math.floor(Math.random()*1000), createdAt:new Date().toLocaleTimeString('fr-FR',{hour:'2-digit',minute:'2-digit'}), displayName, displayShape, displayPrice, displayImg, cardName:first.name, cardImg:first.img, cardBg:first.bg, cardMotif:first.motif, cardDrop:first.drop, cardPower:first.power, cards, includedCards:cards.map(c=>c.name), note };
       creatorInboxMessages.unshift(entry); persistSave(); renderCreatorInbox(); renderWorldBossPanel(); playSound('victory'); showToast(`📨 Display envoyée avec ${cards.length} cartes !`);
-      sbSaveInboxMessage(entry).catch(err => console.warn('sbSaveInboxMessage:', err));
+      submitDisplayRequest(entry).catch(err => { console.error(err); showToast('⚠️ Demande non synchronisée : vérifie la connexion au serveur.'); });
       cards.forEach((c, idx) => {
         const customCardObj = {
           id: `${entry.id}_card_${idx}`,
@@ -5606,6 +5628,10 @@
         showToast('👑 Code Boss requis pour supprimer un message.');
         return;
       }
+      if (worldServerConfig.apiUrl && worldServerConfig.adminToken) {
+        fetch(worldApiUrl('/api/admin/requests/' + encodeURIComponent(msgId)), { method: 'DELETE', headers: { 'Authorization': 'Bearer ' + worldServerConfig.adminToken } })
+          .catch(err => console.warn('Suppression distante:', err));
+      }
       creatorInboxMessages = creatorInboxMessages.filter(m => m.id !== msgId);
       persistSave();
       renderCreatorInbox();
@@ -5705,7 +5731,7 @@
         displayName: source.displayName, displayShape: source.displayShape, displayImg: source.displayImg || '',
         price: Math.max(0, Number(document.getElementById('world-event-price').value) || 0),
         maxPullsPerPlayer: Math.max(0, Math.floor(Number(document.getElementById('world-event-limit').value) || 0)),
-        spawnAt, opensAt, cards
+        spawnAt, opensAt, cards, sourceRequestId: source.id
       };
       if (worldServerConfig.apiUrl) {
         try {
@@ -5722,6 +5748,9 @@
     }
     async function refreshWorldEvents(showErrors = true) {
       loadWorldConfig();
+      if (worldServerConfig.apiUrl && worldServerConfig.adminToken && isBossUnlocked()) {
+        try { await refreshDisplayRequests(); } catch (e) { if (showErrors) console.warn('Demandes mondiales:', e); }
+      }
       if (worldServerConfig.apiUrl) {
         try {
           const r = await fetch(worldApiUrl('/api/events')); const d = await r.json();
